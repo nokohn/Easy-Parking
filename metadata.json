@@ -1,0 +1,6 @@
+{
+  "name": "Easy Parking",
+  "description": "ລະບົບຂາຍປີ້ຝາກລົດ POS ສຳລັບຜູ້ດູແລລານຈອດລົດໃນລາວ",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
