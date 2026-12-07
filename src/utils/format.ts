@@ -56,6 +56,58 @@ export function formatDateTimeShort(iso?: string): string {
   return `${formatDateShort(iso)} ${formatTime(iso)}`;
 }
 
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+export function getParkedDurationMs(entryTime: string, now: Date = new Date()): number {
+  const start = new Date(entryTime).getTime();
+  if (Number.isNaN(start)) return 0;
+  return Math.max(0, now.getTime() - start);
+}
+
+export function isOvernightParked(entryTime: string, now: Date = new Date()): boolean {
+  return getParkedDurationMs(entryTime, now) >= DAY_MS;
+}
+
+export function isOverdueByHours(
+  entryTime: string,
+  maxHours: number,
+  now: Date = new Date()
+): boolean {
+  const safeHours = Math.max(1, maxHours);
+  return getParkedDurationMs(entryTime, now) >= safeHours * HOUR_MS;
+}
+
+export function getOvernightNights(entryTime: string, now: Date = new Date()): number {
+  const ms = getParkedDurationMs(entryTime, now);
+  return Math.floor(ms / DAY_MS);
+}
+
+export function formatParkedDurationLao(entryTime: string, now: Date = new Date()): string {
+  const ms = getParkedDurationMs(entryTime, now);
+  const totalMinutes = Math.floor(ms / (60 * 1000));
+  const days = Math.floor(totalMinutes / (24 * 60));
+  const hours = Math.floor((totalMinutes % (24 * 60)) / 60);
+  const minutes = totalMinutes % 60;
+
+  if (days > 0) {
+    return hours > 0 ? `${days} ມື້ ${hours} ຊົ່ວໂມງ` : `${days} ມື້`;
+  }
+  if (hours > 0) {
+    return minutes > 0 ? `${hours} ຊົ່ວໂມງ ${minutes} ນາທີ` : `${hours} ຊົ່ວໂມງ`;
+  }
+  return `${Math.max(1, minutes)} ນາທີ`;
+}
+
+export function getSuggestedOvernightFee(
+  entryTime: string,
+  basePrice: number,
+  now: Date = new Date()
+): number {
+  const nights = getOvernightNights(entryTime, now);
+  return nights > 0 ? nights * basePrice : 0;
+}
+
 /** Standard Lao consonants used on Lao vehicle license plates */
 export const LAO_CONSONANTS: string[] = [
   'ກ', 'ຂ', 'ຄ', 'ງ', 'ຈ', 'ສ', 'ຊ', 'ຍ',

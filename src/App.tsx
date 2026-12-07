@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   BarChart3,
   Bluetooth,
   LogOut,
@@ -7,6 +8,7 @@ import {
   Settings,
   Ticket as TicketIcon,
   Wifi,
+  X,
 } from 'lucide-react';
 import { ToastBanner } from './components/Dialogs';
 import { ThermalReportReceipt, ThermalTicketReceipt } from './components/ThermalReceipt';
@@ -14,20 +16,45 @@ import { EntryScreen } from './screens/EntryScreen';
 import { ExitScreen } from './screens/ExitScreen';
 import { ReportsScreen } from './screens/ReportsScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
+import { NotificationService } from './services/notifications';
 import { PrinterService, PrintTarget } from './services/printer';
+import { SoundService } from './services/sound';
 import { useParkingStore } from './store/useParkingStore';
 import { ScreenId, Ticket } from './types';
+import { isOverdueByHours } from './utils/format';
+
+function getInitialScreen(): ScreenId {
+  if (typeof window !== 'undefined') {
+    const params = new URLSearchParams(window.location.search);
+    const screen = params.get('screen');
+    if (screen === 'exit' || screen === 'reports' || screen === 'settings' || screen === 'entry') {
+      return screen;
+    }
+  }
+  return 'entry';
+}
 
 export default function App() {
   const settings = useParkingStore((s) => s.settings);
   const tickets = useParkingStore((s) => s.tickets);
 
-  const [activeScreen, setActiveScreen] = useState<ScreenId>('entry');
+  const [activeScreen, setActiveScreen] = useState<ScreenId>(getInitialScreen);
   const [menuOpen, setMenuOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [printTarget, setPrintTarget] = useState<PrintTarget | null>(null);
+  const [clockTick, setClockTick] = useState(0);
+  const [overdueBannerDismissed, setOverdueBannerDismissed] = useState(false);
 
   const parkedCount = tickets.filter((t) => t.status === 'parked').length;
+  const maxParkedHours = Math.max(1, settings.notifications?.maxParkedHours || 24);
+  const notificationsEnabled = Boolean(settings.notifications?.enabled);
+
+  const overdueTickets = useMemo(() => {
+    void clockTick;
+    return tickets.filter(
+      (t) => t.status === 'parked' && isOverdueByHours(t.entryTime, maxParkedHours)
+    );
+  }, [tickets, maxParkedHours, clockTick]);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -74,6 +101,51 @@ export default function App() {
     });
     return () => PrinterService.registerBrowserPrintHandler(null);
   }, []);
+
+  // Listen for Service Worker notification click messages to jump straight to ລົດອອກ
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const handleMessage = (event: MessageEvent) => {
+      if (event.data && event.data.type === 'OPEN_EXIT_SCREEN') {
+        setActiveScreen('exit');
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handleMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', handleMessage);
+  }, []);
+
+  // Periodic clock tick (every 30s) to detect vehicles crossing the parked time threshold
+  useEffect(() => {
+    const id = window.setInterval(() => setClockTick((v) => v + 1), 30000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Trigger PWA Push Notification when parked vehicles exceed configured limit
+  useEffect(() => {
+    const parkedIds = new Set(tickets.filter((t) => t.status === 'parked').map((t) => t.id));
+    NotificationService.pruneExitedTickets(parkedIds);
+
+    if (!notificationsEnabled) return;
+
+    const unnotified = NotificationService.findUnnotifiedOverdueTickets(
+      tickets,
+      maxParkedHours
+    );
+    if (unnotified.length === 0) return;
+
+    NotificationService.markTicketsNotified(unnotified, maxParkedHours);
+    setOverdueBannerDismissed(false);
+    void SoundService.play(settings.notifications?.overdueSound || 'none');
+
+    if (NotificationService.getPermissionStatus() === 'granted') {
+      void NotificationService.showOverdueNotification({
+        tickets: unnotified,
+        maxParkedHours,
+        shopName: settings.shopName,
+        onClick: () => setActiveScreen('exit'),
+      });
+    }
+  }, [tickets, notificationsEnabled, maxParkedHours, settings.shopName, clockTick]);
 
   const triggerTicketBrowserPrint = (ticket: Ticket) => {
     setPrintTarget({ kind: 'ticket', ticket });
@@ -206,6 +278,48 @@ export default function App() {
 
         {/* Active Screen Content */}
         <main className="flex-1">
+          {notificationsEnabled &&
+            !overdueBannerDismissed &&
+            overdueTickets.length > 0 &&
+            activeScreen !== 'exit' && (
+              <div className="mx-4 mt-3 rounded-2xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 px-3.5 py-2.5 flex items-center justify-between gap-2.5 shadow-xs">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                    <AlertTriangle className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-amber-950 dark:text-amber-100 truncate">
+                      ລົດຈອດເກີນ {maxParkedHours} ຊມ. ({overdueTickets.length} ຄັນ)
+                    </div>
+                    <div className="text-[11px] text-amber-800 dark:text-amber-300 truncate">
+                      {overdueTickets
+                        .slice(0, 2)
+                        .map((t) => t.plate)
+                        .join(', ')}
+                      {overdueTickets.length > 2 ? ` +${overdueTickets.length - 2}` : ''}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setActiveScreen('exit')}
+                    className="min-h-[34px] px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition active:scale-95"
+                  >
+                    ກວດສອບ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOverdueBannerDismissed(true)}
+                    aria-label="ປິດແຈ້ງເຕືອນ"
+                    className="w-8 h-8 rounded-lg flex items-center justify-center text-amber-700 dark:text-amber-300 hover:bg-amber-200/50 dark:hover:bg-amber-900/50"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+
           {activeScreen === 'entry' && (
             <EntryScreen
               onToast={showToast}
@@ -226,6 +340,7 @@ export default function App() {
                 setPrintTarget({ kind: 'test' });
                 window.setTimeout(() => window.print(), 120);
               }}
+              onOpenExitScreen={() => setActiveScreen('exit')}
             />
           )}
         </main>
@@ -246,6 +361,8 @@ export default function App() {
             ).map((tab) => {
               const Icon = tab.icon;
               const isActive = activeScreen === tab.id;
+              const showOverdueDot =
+                tab.id === 'exit' && notificationsEnabled && overdueTickets.length > 0;
               return (
                 <button
                   key={tab.id}
@@ -258,7 +375,15 @@ export default function App() {
                   }`}
                   style={isActive ? { color: 'var(--accent)' } : undefined}
                 >
-                  <Icon className="w-5 h-5" />
+                  <span className="relative">
+                    <Icon className="w-5 h-5" />
+                    {showOverdueDot && (
+                      <span
+                        className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-amber-500 ring-2 ring-white dark:ring-slate-900"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </span>
                   <span className="truncate max-w-[90%]">{tab.label}</span>
                 </button>
               );

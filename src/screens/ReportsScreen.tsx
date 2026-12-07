@@ -6,10 +6,13 @@ import {
   Calendar,
   CalendarDays,
   ChevronRight,
+  Clock,
   Download,
   FileSpreadsheet,
   FileText,
+  History,
   Layers,
+  LayoutDashboard,
   MoreVertical,
   Plus,
   Printer,
@@ -24,14 +27,18 @@ import {
   BarChart,
   CartesianGrid,
   Cell,
+  Line,
+  LineChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
 import { BottomSheet } from '../components/Dialogs';
+import { CashHistoryPanel, buildDailyCashLedger } from '../components/CashHistoryPanel';
 import { LicensePlateBadge } from '../components/LicensePlateBadge';
 import { ThermalReportReceipt } from '../components/ThermalReceipt';
+import { VehicleIcon } from '../components/VehicleIcon';
 import { exportService, ExportColumn, ExportSummaryItem } from '../services/export';
 import { PrinterService } from '../services/printer';
 import { useParkingStore } from '../store/useParkingStore';
@@ -46,6 +53,7 @@ import {
 
 type ReportSubPage =
   | null
+  | 'dashboard'
   | 'daily'
   | 'by-date'
   | 'revenue'
@@ -54,7 +62,8 @@ type ReportSubPage =
   | 'by-staff'
   | 'cancellations'
   | 'pnl'
-  | 'expenses';
+  | 'expenses'
+  | 'cash-history';
 
 const CHART_PALETTE = ['#0E8F6B', '#1D6FE8', '#EA580C', '#7C3AED', '#0D9488', '#DB2777'];
 
@@ -78,13 +87,40 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
   const [endDate, setEndDate] = useState<string>(toLocalDateISO());
   const [showMenu, setShowMenu] = useState(false);
   const [showReceiptPreview, setShowReceiptPreview] = useState(false);
+  const [chartMetric, setChartMetric] = useState<'revenue' | 'count'>('revenue');
+  const [mainTab, setMainTab] = useState<'overview' | 'cash-history'>('overview');
+  const [openingCashMap, setOpeningCashMap] = useState<Record<string, number>>(() => {
+    try {
+      const raw = localStorage.getItem('ep_opening_cash_v1');
+      return raw ? (JSON.parse(raw) as Record<string, number>) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const openingCashForDate = openingCashMap[selectedDate] || 0;
+  const handleOpeningCashChange = (amount: number) => {
+    setOpeningCashMap((prev) => {
+      const next = { ...prev, [selectedDate]: Math.max(0, Math.round(amount)) };
+      try {
+        localStorage.setItem('ep_opening_cash_v1', JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
 
   // Expense form state
   const [expCategory, setExpCategory] = useState<ExpenseCategory>('supplies');
   const [expTitle, setExpTitle] = useState('');
   const [expAmount, setExpAmount] = useState('');
 
-  const isRangeReport = subPage === 'by-date' || subPage === 'revenue' || subPage === 'pnl';
+  const isRangeReport =
+    subPage === 'dashboard' ||
+    subPage === 'by-date' ||
+    subPage === 'revenue' ||
+    subPage === 'pnl';
 
   // Filter tickets by selected date or date range
   const filteredTickets = useMemo(() => {
@@ -199,16 +235,67 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
     return Array.from(map.values()).sort((a, b) => b.total - a.total);
   }, [filteredExpenses]);
 
+  // Hourly aggregation (00:00 - 23:00) for Revenue by Time of Day
+  const revenueByHourData = useMemo(() => {
+    const hours = Array.from({ length: 24 }, (_, h) => ({
+      hour: h,
+      label: `${String(h).padStart(2, '0')}:00`,
+      rangeLabel: `${String(h).padStart(2, '0')}:00 - ${String(h).padStart(2, '0')}:59`,
+      revenue: 0,
+      count: 0,
+    }));
+
+    validTickets.forEach((t) => {
+      const h = new Date(t.entryTime).getHours();
+      if (hours[h]) {
+        hours[h].revenue += t.price + t.penalty;
+        hours[h].count += 1;
+      }
+    });
+
+    return hours;
+  }, [validTickets]);
+
+  const peakRevenueHour = useMemo(() => {
+    return revenueByHourData.reduce(
+      (best, cur) => (cur.revenue > best.revenue ? cur : best),
+      revenueByHourData[0]
+    );
+  }, [revenueByHourData]);
+
+  const peakTrafficHour = useMemo(() => {
+    return revenueByHourData.reduce(
+      (best, cur) => (cur.count > best.count ? cur : best),
+      revenueByHourData[0]
+    );
+  }, [revenueByHourData]);
+
+  const topPeakHours = useMemo(
+    () =>
+      revenueByHourData
+        .filter((h) => h.count > 0)
+        .sort((a, b) => b.revenue - a.revenue)
+        .slice(0, 5),
+    [revenueByHourData]
+  );
+
+  const cashLedger = useMemo(
+    () => buildDailyCashLedger(selectedDate, tickets, expenses, openingCashForDate),
+    [selectedDate, tickets, expenses, openingCashForDate]
+  );
+
   const reportTitles: Record<Exclude<ReportSubPage, null>, string> = {
+    dashboard: 'ແດດບອດ (Dashboard)',
     daily: 'ລາຍງານປະຈຳວັນ',
     'by-date': 'ລາຍງານແຍກຕາມວັນທີ',
-    revenue: 'ລາຍງານລາຍຮັບ',
+    revenue: 'ລາຍຮັບ',
     'by-service': 'ລາຍງານແຍກຕາມບໍລິການ',
     'by-rate': 'ລາຍງານແຍກຕາມລາຄາ',
     'by-staff': 'ລາຍງານແຍກຕາມພະນັກງານ',
     cancellations: 'ປະຫວັດການຍົກເລີກ',
     pnl: 'ສະຫຼຸບລາຍຮັບ-ລາຍຈ່າຍ',
     expenses: 'ລາຍຈ່າຍແຍກປະເພດ',
+    'cash-history': 'ປະຫວັດການເງິນ',
   };
 
   const dateLabel = isRangeReport
@@ -216,15 +303,74 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
     : formatDateShort(selectedDate);
 
   // Build dynamic export payload based on active report
-  const buildExportPayload = (): {
+  const buildExportPayload = (
+    overrideSubPage?: ReportSubPage
+  ): {
     fileName: string;
     title: string;
     summary: ExportSummaryItem[];
     columns: ExportColumn[];
     rows: Array<Record<string, string | number>>;
   } => {
-    const title = subPage ? reportTitles[subPage] : 'ລາຍງານ';
-    const fileName = `easy-parking-${subPage || 'report'}-${selectedDate}`;
+    const activePage = overrideSubPage !== undefined ? overrideSubPage : subPage;
+    const title = activePage ? reportTitles[activePage] : 'ລາຍງານ';
+    const fileName = `easy-parking-${activePage || 'report'}-${selectedDate}`;
+
+    if (activePage === 'cash-history') {
+      return {
+        fileName,
+        title: 'ປະຫວັດການເງິນ (ເງິນສົດເຂົ້າ-ອອກ)',
+        summary: [
+          { label: 'ເງິນທອນຕັ້ງຕົ້ນ', value: formatKip(cashLedger.openingCash) },
+          { label: 'ເງິນສົດເຂົ້າລວມ', value: `+${formatKip(cashLedger.totalIn)}` },
+          { label: 'ເງິນສົດອອກລວມ', value: `-${formatKip(cashLedger.totalOut)}` },
+          { label: 'ຍອດຄົງເຫຼືອໃນລິ້ນຊັກ', value: formatKip(cashLedger.closingBalance) },
+        ],
+        columns: [
+          { key: 'time', header: 'ເວລາ' },
+          { key: 'category', header: 'ປະເພດ' },
+          { key: 'title', header: 'ລາຍລະອຽດ' },
+          { key: 'amount', header: 'ເງິນເຂົ້າ/ອອກ', align: 'right' },
+          { key: 'balance', header: 'ຍອດສະສົມ', align: 'right' },
+        ],
+        rows: cashLedger.entries.map((item) => ({
+          time: item.timeLabel,
+          category: item.categoryLabel,
+          title: `${item.title} (${item.subtitle})`,
+          amount: `${item.type === 'in' ? '+' : '-'}${formatKip(item.amount)}`,
+          balance: formatKip(item.runningBalance),
+        })),
+      };
+    }
+
+    if (activePage === 'dashboard') {
+      return {
+        fileName,
+        title,
+        summary: [
+          { label: 'ລາຍຮັບລວມ', value: formatKip(totalRevenue) },
+          {
+            label: 'ຊົ່ວໂມງຄົນຫຼາຍສຸດ',
+            value:
+              peakRevenueHour.revenue > 0
+                ? `${peakRevenueHour.rangeLabel} (${formatKip(peakRevenueHour.revenue)})`
+                : '-',
+          },
+        ],
+        columns: [
+          { key: 'range', header: 'ຊ່ວງເວລາ' },
+          { key: 'count', header: 'ຈຳນວນລົດ', align: 'right' },
+          { key: 'revenue', header: 'ລາຍຮັບ', align: 'right' },
+        ],
+        rows: revenueByHourData
+          .filter((h) => h.count > 0)
+          .map((h) => ({
+            range: h.rangeLabel,
+            count: `${h.count} ຄັນ`,
+            revenue: formatKip(h.revenue),
+          })),
+      };
+    }
 
     if (subPage === 'by-rate') {
       return {
@@ -348,10 +494,11 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
   };
 
   const handleExport = async (
-    action: 'thermal' | 'pdf' | 'excel' | 'share-pdf' | 'share-excel'
+    action: 'thermal' | 'pdf' | 'excel' | 'share-pdf' | 'share-excel',
+    overrideSubPage?: ReportSubPage
   ) => {
     setShowMenu(false);
-    const payload = buildExportPayload();
+    const payload = buildExportPayload(overrideSubPage);
 
     if (action === 'thermal') {
       setShowReceiptPreview(true);
@@ -431,6 +578,12 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
       desc: string;
       icon: React.ReactNode;
     }> = [
+      {
+        id: 'dashboard',
+        label: 'ແດດບອດ (Dashboard)',
+        desc: 'ກຣາຟເສັ້ນລາຍຮັບຕາມຊ່ວງເວລາ ແລະ ຊົ່ວໂມງຄົນຫຼາຍ',
+        icon: <LayoutDashboard className="w-5 h-5" />,
+      },
       { id: 'daily', label: 'ປະຈຳວັນ', desc: 'ລາຍການປີ້ເຂົ້າ-ອອກທັງໝົດໃນມື້', icon: <Calendar className="w-5 h-5" /> },
       { id: 'by-date', label: 'ແຍກຕາມວັນທີ', desc: 'ສະຫຼຸບຍອດຂາຍຕາມຊ່ວງວັນທີ', icon: <CalendarDays className="w-5 h-5" /> },
       { id: 'revenue', label: 'ລາຍຮັບ', desc: 'ລວມຄ່າຝາກ ແລະ ຄ່າປັບໃໝ', icon: <TrendingUp className="w-5 h-5" /> },
@@ -446,12 +599,200 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
       desc: string;
       icon: React.ReactNode;
     }> = [
+      {
+        id: 'cash-history',
+        label: 'ປະຫວັດການເງິນ',
+        desc: 'ເງິນສົດເຂົ້າ-ອອກລາຍວັນ ພ້ອມຍອດສະສົມໃນລິ້ນຊັກ',
+        icon: <History className="w-5 h-5" />,
+      },
       { id: 'pnl', label: 'ສະຫຼຸບລາຍຮັບ-ລາຍຈ່າຍ', desc: 'ກຳໄລສຸດທິປະຈຳຊ່ວງເວລາ', icon: <Wallet className="w-5 h-5" /> },
       { id: 'expenses', label: 'ລາຍຈ່າຍແຍກປະເພດ', desc: 'ບັນທຶກ ແລະ ສະຫຼຸບລາຍຈ່າຍປະຈຳວັນ', icon: <FileText className="w-5 h-5" /> },
     ];
 
+    const renderHourlyTooltip = ({
+      active,
+      payload,
+    }: {
+      active?: boolean;
+      payload?: ReadonlyArray<{
+        payload?: { rangeLabel: string; revenue: number; count: number };
+      }>;
+    }) => {
+      if (!active || !payload || payload.length === 0 || !payload[0].payload) {
+        return null;
+      }
+      const point = payload[0].payload;
+      return (
+        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 py-2 shadow-md text-xs space-y-0.5">
+          <div className="font-bold font-mono-num text-slate-900 dark:text-slate-100">
+            ເວລາ {point.rangeLabel}
+          </div>
+          <div className="font-semibold font-mono-num text-emerald-600 dark:text-emerald-400">
+            ລາຍຮັບ: {formatKip(point.revenue)}
+          </div>
+          <div className="font-semibold font-mono-num text-blue-600 dark:text-blue-400">
+            ຈຳນວນລົດ: {point.count} ຄັນ
+          </div>
+        </div>
+      );
+    };
+
     return (
-      <div className="px-4 py-4 space-y-5 pb-24">
+      <div className="px-4 py-4 space-y-4 pb-24">
+        {/* Top Tab Switcher on Reports Screen */}
+        <div className="grid grid-cols-2 gap-1 rounded-2xl bg-slate-200/75 dark:bg-slate-800/80 p-1">
+          <button
+            type="button"
+            onClick={() => setMainTab('overview')}
+            className={`min-h-[40px] px-3 rounded-xl text-xs font-extrabold transition ${
+              mainTab === 'overview'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            ພາບລວມ & ລາຍງານ
+          </button>
+          <button
+            type="button"
+            onClick={() => setMainTab('cash-history')}
+            className={`min-h-[40px] px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
+              mainTab === 'cash-history'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            <History className="w-3.5 h-3.5" />
+            <span>ປະຫວັດການເງິນ</span>
+          </button>
+        </div>
+
+        {mainTab === 'cash-history' ? (
+          <CashHistoryPanel
+            selectedDate={selectedDate}
+            onDateChange={setSelectedDate}
+            tickets={tickets}
+            expenses={expenses}
+            openingCash={openingCashForDate}
+            onOpeningCashChange={handleOpeningCashChange}
+            onExportQuick={(type) => void handleExport(type, 'cash-history')}
+          />
+        ) : (
+          <>
+            {/* Line Chart Summary directly on Reports screen */}
+            <section className="space-y-2">
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3.5 shadow-xs space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h2 className="text-sm font-extrabold text-slate-900 dark:text-slate-100">
+                  ສະຫຼຸບລາຍຮັບແຍກຕາມຊ່ວງເວລາຂອງມື້
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  ມື້ນີ້ ({formatDateShort(selectedDate)}) · {validTickets.length} ຄັນ ·{' '}
+                  <span className="font-mono-num font-bold text-slate-700 dark:text-slate-200">
+                    {formatKip(totalRevenue)}
+                  </span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSubPage('dashboard')}
+                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold transition"
+                style={{
+                  backgroundColor: 'var(--accent-soft)',
+                  color: 'var(--accent-soft-text)',
+                }}
+              >
+                <span>ແດດບອດ</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {/* Peak Hours Quick Strip */}
+            <div className="grid grid-cols-2 gap-2">
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-3 py-2 border border-slate-100 dark:border-slate-800">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  ຊົ່ວໂມງລົດຫຼາຍສຸດ
+                </div>
+                <div className="text-xs font-extrabold font-mono-num text-slate-900 dark:text-slate-100 mt-0.5">
+                  {peakTrafficHour.count > 0
+                    ? `${peakTrafficHour.rangeLabel} (${peakTrafficHour.count} ຄັນ)`
+                    : 'ຍັງບໍ່ມີຂໍ້ມູນ'}
+                </div>
+              </div>
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-3 py-2 border border-slate-100 dark:border-slate-800">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  ຊົ່ວໂມງລາຍຮັບສູງສຸດ
+                </div>
+                <div className="text-xs font-extrabold font-mono-num text-emerald-600 dark:text-emerald-400 mt-0.5">
+                  {peakRevenueHour.revenue > 0
+                    ? `${peakRevenueHour.rangeLabel} (${formatKip(peakRevenueHour.revenue)})`
+                    : 'ຍັງບໍ່ມີຂໍ້ມູນ'}
+                </div>
+              </div>
+            </div>
+
+            {/* Metric Toggle */}
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                ເລືອກຂໍ້ມູນສະແດງເທິງກຣາຟ:
+              </span>
+              <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setChartMetric('revenue')}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                    chartMetric === 'revenue'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  ລາຍຮັບ (₭)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChartMetric('count')}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                    chartMetric === 'count'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  ຈຳນວນລົດ (ຄັນ)
+                </button>
+              </div>
+            </div>
+
+            <div className="h-44 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart
+                  data={revenueByHourData}
+                  margin={{ top: 6, right: 10, left: 0, bottom: 2 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                  <XAxis dataKey="label" tick={{ fontSize: 10 }} interval={3} />
+                  <YAxis
+                    tick={{ fontSize: 10 }}
+                    width={chartMetric === 'revenue' ? 46 : 28}
+                    allowDecimals={false}
+                  />
+                  <Tooltip content={renderHourlyTooltip} />
+                  <Line
+                    type="monotone"
+                    dataKey={chartMetric}
+                    stroke={chartMetric === 'revenue' ? 'var(--accent)' : '#1D6FE8'}
+                    strokeWidth={2.5}
+                    dot={{
+                      r: 2,
+                      fill: chartMetric === 'revenue' ? 'var(--accent)' : '#1D6FE8',
+                    }}
+                    activeDot={{ r: 5 }}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        </section>
+
         <section className="space-y-2">
           <h2 className="text-xs font-bold text-slate-500 dark:text-slate-400 px-1">
             ລາຍງານ
@@ -525,6 +866,8 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
             ))}
           </div>
         </section>
+          </>
+        )}
       </div>
     );
   }
@@ -649,31 +992,240 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
         style={{ backgroundColor: 'var(--accent)' }}
       >
         <div className="text-xs text-white/80">
-          {subPage === 'expenses'
-            ? 'ຍອດລາຍຈ່າຍລວມ'
-            : subPage === 'pnl'
-              ? 'ກຳໄລສຸດທິ (ລາຍຮັບ - ລາຍຈ່າຍ)'
-              : subPage === 'cancellations'
-                ? 'ປີ້ທີ່ຖືກຍົກເລີກ'
-                : 'ຍອດລາຍຮັບລວມ'}
+          {subPage === 'cash-history'
+            ? 'ຍອດເງິນສົດໃນລິ້ນຊັກ'
+            : subPage === 'expenses'
+              ? 'ຍອດລາຍຈ່າຍລວມ'
+              : subPage === 'pnl'
+                ? 'ກຳໄລສຸດທິ (ລາຍຮັບ - ລາຍຈ່າຍ)'
+                : subPage === 'cancellations'
+                  ? 'ປີ້ທີ່ຖືກຍົກເລີກ'
+                  : 'ຍອດລາຍຮັບລວມ'}
         </div>
         <div className="mt-1 flex items-baseline justify-between gap-2">
           <div className="text-2xl font-extrabold font-mono-num">
-            {subPage === 'expenses'
-              ? formatKip(totalExpenses)
-              : subPage === 'pnl'
-                ? formatKip(totalRevenue - totalExpenses)
-                : subPage === 'cancellations'
-                  ? `${cancelledTickets.length} ຄັນ`
-                  : formatKip(totalRevenue)}
+            {subPage === 'cash-history'
+              ? formatKip(cashLedger.closingBalance)
+              : subPage === 'expenses'
+                ? formatKip(totalExpenses)
+                : subPage === 'pnl'
+                  ? formatKip(totalRevenue - totalExpenses)
+                  : subPage === 'cancellations'
+                    ? `${cancelledTickets.length} ຄັນ`
+                    : formatKip(totalRevenue)}
           </div>
           <div className="text-sm font-semibold font-mono-num text-white/90">
-            {subPage === 'expenses'
-              ? `${filteredExpenses.length} ລາຍການ`
-              : `${validTickets.length} ຄັນ`}
+            {subPage === 'cash-history'
+              ? `${cashLedger.entries.length} ລາຍການ`
+              : subPage === 'expenses'
+                ? `${filteredExpenses.length} ລາຍການ`
+                : `${validTickets.length} ຄັນ`}
           </div>
         </div>
       </div>
+
+      {/* ປະຫວັດການເງິນ (Cash History Subpage) */}
+      {subPage === 'cash-history' && (
+        <CashHistoryPanel
+          selectedDate={selectedDate}
+          onDateChange={setSelectedDate}
+          tickets={tickets}
+          expenses={expenses}
+          openingCash={openingCashForDate}
+          onOpeningCashChange={handleOpeningCashChange}
+          hideDatePicker
+        />
+      )}
+
+      {/* 0. ແດດບອດ (Dashboard) — Revenue by Time of Day */}
+      {subPage === 'dashboard' && (
+        <div className="space-y-3">
+          {/* Peak KPI Cards */}
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3.5 shadow-xs">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                <Clock className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span className="truncate">ຊົ່ວໂມງລາຍຮັບສູງສຸດ</span>
+              </div>
+              <div className="text-base font-extrabold font-mono-num text-slate-900 dark:text-slate-100 mt-1">
+                {peakRevenueHour.revenue > 0 ? peakRevenueHour.rangeLabel : '--:--'}
+              </div>
+              <div className="text-xs font-bold font-mono-num text-emerald-600 dark:text-emerald-400 mt-0.5">
+                {peakRevenueHour.revenue > 0
+                  ? `${formatKip(peakRevenueHour.revenue)} (${peakRevenueHour.count} ຄັນ)`
+                  : 'ຍັງບໍ່ມີຂໍ້ມູນ'}
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3.5 shadow-xs">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                <TrendingUp className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                <span className="truncate">ຊົ່ວໂມງລົດຫຼາຍສຸດ</span>
+              </div>
+              <div className="text-base font-extrabold font-mono-num text-slate-900 dark:text-slate-100 mt-1">
+                {peakTrafficHour.count > 0 ? peakTrafficHour.rangeLabel : '--:--'}
+              </div>
+              <div className="text-xs font-bold font-mono-num text-blue-600 dark:text-blue-400 mt-0.5">
+                {peakTrafficHour.count > 0
+                  ? `${peakTrafficHour.count} ຄັນ (${formatKip(peakTrafficHour.revenue)})`
+                  : '0 ຄັນ'}
+              </div>
+            </div>
+          </div>
+
+          {/* Line Chart: ສະຫຼຸບລາຍຮັບແຍກຕາມຊ່ວງເວລາຂອງມື້ */}
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3.5 shadow-xs space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                  ສະຫຼຸບລາຍຮັບແຍກຕາມຊ່ວງເວລາຂອງມື້
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  ຊ່ວຍໃຫ້ຜູ້ດູແລເຫັນຊົ່ວໂມງທີ່ມີລົດມາຝາກຫຼາຍທີ່ສຸດ
+                </p>
+              </div>
+              <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setChartMetric('revenue')}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-bold transition ${
+                    chartMetric === 'revenue'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  ລາຍຮັບ
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChartMetric('count')}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-bold transition ${
+                    chartMetric === 'count'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  ຈຳນວນລົດ
+                </button>
+              </div>
+            </div>
+
+            <div className="h-56 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart
+                  data={revenueByHourData}
+                  margin={{ top: 8, right: 10, left: 0, bottom: 4 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                  <XAxis
+                    dataKey="label"
+                    tick={{ fontSize: 10 }}
+                    interval={3}
+                  />
+                  <YAxis
+                    tick={{ fontSize: 10 }}
+                    width={chartMetric === 'revenue' ? 46 : 28}
+                    allowDecimals={false}
+                  />
+                  <Tooltip
+                    content={({ active, payload }) => {
+                      if (!active || !payload || payload.length === 0 || !payload[0].payload) {
+                        return null;
+                      }
+                      const point = payload[0].payload as {
+                        rangeLabel: string;
+                        revenue: number;
+                        count: number;
+                      };
+                      return (
+                        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 py-2 shadow-md text-xs space-y-0.5">
+                          <div className="font-bold font-mono-num text-slate-900 dark:text-slate-100">
+                            ເວລາ {point.rangeLabel}
+                          </div>
+                          <div className="font-semibold font-mono-num text-emerald-600 dark:text-emerald-400">
+                            ລາຍຮັບ: {formatKip(point.revenue)}
+                          </div>
+                          <div className="font-semibold font-mono-num text-blue-600 dark:text-blue-400">
+                            ຈຳນວນລົດ: {point.count} ຄັນ
+                          </div>
+                        </div>
+                      );
+                    }}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey={chartMetric}
+                    stroke={chartMetric === 'revenue' ? 'var(--accent)' : '#1D6FE8'}
+                    strokeWidth={2.5}
+                    dot={{
+                      r: 2.5,
+                      fill: chartMetric === 'revenue' ? 'var(--accent)' : '#1D6FE8',
+                    }}
+                    activeDot={{ r: 5 }}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+          {/* Top Peak Hours Breakdown */}
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3.5 space-y-2.5 shadow-xs">
+            <div className="text-xs font-bold text-slate-700 dark:text-slate-200">
+              ອັນດັບຊ່ວງເວລາທີ່ມີລາຍຮັບສູງສຸດ
+            </div>
+
+            {topPeakHours.length === 0 ? (
+              <div className="py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                ບໍ່ມີຂໍ້ມູນການຂາຍປີ້ໃນຊ່ວງວັນທີທີ່ເລືອກ
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {topPeakHours.map((slot, index) => {
+                  const pct =
+                    peakRevenueHour.revenue > 0
+                      ? Math.round((slot.revenue / peakRevenueHour.revenue) * 100)
+                      : 0;
+                  return (
+                    <div key={slot.hour} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="w-5 h-5 rounded-md text-[11px] font-bold flex items-center justify-center shrink-0"
+                            style={{
+                              backgroundColor: 'var(--accent-soft)',
+                              color: 'var(--accent-soft-text)',
+                            }}
+                          >
+                            {index + 1}
+                          </span>
+                          <span className="font-mono-num font-bold text-slate-800 dark:text-slate-100">
+                            {slot.rangeLabel}
+                          </span>
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                            ({slot.count} ຄັນ)
+                          </span>
+                        </div>
+                        <span className="font-mono-num font-bold text-slate-900 dark:text-slate-100">
+                          {formatKip(slot.revenue)}
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full rounded-full transition-all"
+                          style={{
+                            width: `${Math.max(6, pct)}%`,
+                            backgroundColor: 'var(--accent)',
+                          }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* 1. ປະຈຳວັນ */}
       {subPage === 'daily' && (
@@ -712,6 +1264,11 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
                         {formatTime(t.entryTime)}
                         {t.exitTime ? ` → ${formatTime(t.exitTime)}` : ''}
                       </div>
+                      {t.note && (
+                        <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate mt-0.5">
+                          ໝາຍເຫດ: {t.note}
+                        </div>
+                      )}
                     </div>
                   </div>
                   <div className="text-right shrink-0 space-y-1">
@@ -832,6 +1389,10 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
                   <span
                     className="w-3 h-3 rounded-xs shrink-0"
                     style={{ backgroundColor: CHART_PALETTE[idx] }}
+                  />
+                  <VehicleIcon
+                    type={item.name === 'ລົດຈັກ' ? 'motorbike' : 'car'}
+                    size="md"
                   />
                   <div>
                     <div className="text-sm font-bold text-slate-900 dark:text-slate-100">

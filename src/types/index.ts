@@ -51,6 +51,12 @@ export interface StaffMember {
   role: string;
 }
 
+export interface TicketPhotos {
+  front?: string;
+  rear?: string;
+  capturedAt?: string;
+}
+
 export interface Ticket {
   id: string;
   ticketNo: string; // YYMMDD-NNNN
@@ -66,6 +72,8 @@ export interface Ticket {
   staffId: string;
   staffName: string;
   station: string;
+  note?: string;
+  photos?: TicketPhotos;
   cancelReason?: string;
   cancelledAt?: string;
   cancelledBy?: string;
@@ -106,12 +114,22 @@ export interface PrinterSettings {
   textScale: number; // 100 - 200 (%)
   heightScale: number; // 100 - 160 (%)
   qrScale: number; // 80 - 160 (%)
+  autoPrintOnEntry: boolean;
 }
 
 export interface KeyboardSettings {
   layout: KeyboardLayoutId;
   keyStyle: KeyButtonStyle;
   tabBarColor: TabBarColorId;
+}
+
+export type NotificationSoundId = 'none' | 'chime' | 'bell' | 'alert' | 'beep';
+
+export interface NotificationSettings {
+  enabled: boolean;
+  maxParkedHours: number;
+  overdueSound: NotificationSoundId;
+  entrySound: NotificationSoundId;
 }
 
 export interface AppSettings {
@@ -123,6 +141,7 @@ export interface AppSettings {
   accent: AccentColorId;
   printer: PrinterSettings;
   keyboard: KeyboardSettings;
+  notifications: NotificationSettings;
 }
 
 export interface PersistedState {

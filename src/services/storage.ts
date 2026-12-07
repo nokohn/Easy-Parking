@@ -42,11 +42,18 @@ export const DEFAULT_SETTINGS: AppSettings = {
     textScale: 100,
     heightScale: 100,
     qrScale: 100,
+    autoPrintOnEntry: false,
   },
   keyboard: {
     layout: 1,
     keyStyle: 'outline-white',
     tabBarColor: 'accent',
+  },
+  notifications: {
+    enabled: false,
+    maxParkedHours: 24,
+    overdueSound: 'alert',
+    entrySound: 'chime',
   },
 };
 
@@ -55,6 +62,47 @@ function makeTimeToday(hour: number, minute: number, dayOffset = 0): string {
   d.setDate(d.getDate() + dayOffset);
   d.setHours(hour, minute, 0, 0);
   return d.toISOString();
+}
+
+function makeHoursAgo(hoursAgo: number): string {
+  return new Date(Date.now() - hoursAgo * 60 * 60 * 1000).toISOString();
+}
+
+function createOvernightSeedTickets(): Ticket[] {
+  const d1 = new Date(Date.now() - 29 * 60 * 60 * 1000);
+  const d2 = new Date(Date.now() - 52 * 60 * 60 * 1000);
+  return [
+    {
+      id: 't-seed-overnight-1',
+      ticketNo: `${toTicketDatePrefix(d1)}-0018`,
+      plate: 'ນວ 8104',
+      vehicleType: 'car',
+      rateId: 'rate-car-std',
+      rateLabel: 'ລົດໃຫຍ່ ທົ່ວໄປ',
+      price: 15000,
+      penalty: 0,
+      status: 'parked',
+      entryTime: makeHoursAgo(29),
+      staffId: 'staff-1',
+      staffName: 'ທ້າວ ສົມຊາຍ',
+      station: 'ປະຕູ A - ທາງເຂົ້າຫຼັກ',
+    },
+    {
+      id: 't-seed-overnight-2',
+      ticketNo: `${toTicketDatePrefix(d2)}-0009`,
+      plate: 'ກມ 5520',
+      vehicleType: 'motorbike',
+      rateId: 'rate-moto-vip',
+      rateLabel: 'ລົດຈັກ ພິເສດ/ຄ້າງຄືນ',
+      price: 7000,
+      penalty: 0,
+      status: 'parked',
+      entryTime: makeHoursAgo(52),
+      staffId: 'staff-2',
+      staffName: 'ນາງ ຄຳຫຼ້າ',
+      station: 'ປະຕູ A - ທາງເຂົ້າຫຼັກ',
+    },
+  ];
 }
 
 export function createSeedState(): PersistedState {
@@ -305,6 +353,7 @@ export function createSeedState(): PersistedState {
       staffName: 'ທ້າວ ບຸນມີ',
       station: 'ປະຕູ A - ທາງເຂົ້າຫຼັກ',
     },
+    ...createOvernightSeedTickets(),
   ];
 
   const expenses: ExpenseItem[] = [
@@ -358,8 +407,17 @@ export const storageService = {
       }
       const parsed = JSON.parse(raw) as Partial<PersistedState>;
       const fallback = createSeedState();
-      return {
-        tickets: Array.isArray(parsed.tickets) ? parsed.tickets : fallback.tickets,
+      let tickets = Array.isArray(parsed.tickets) ? parsed.tickets : fallback.tickets;
+      if (!localStorage.getItem('ep_overnight_seeded_v1')) {
+        const existingIds = new Set(tickets.map((t) => t.id));
+        const toAdd = createOvernightSeedTickets().filter((t) => !existingIds.has(t.id));
+        if (toAdd.length > 0) {
+          tickets = [...tickets, ...toAdd];
+        }
+        localStorage.setItem('ep_overnight_seeded_v1', '1');
+      }
+      const nextState: PersistedState = {
+        tickets,
         rates: Array.isArray(parsed.rates) && parsed.rates.length ? parsed.rates : fallback.rates,
         staff: Array.isArray(parsed.staff) && parsed.staff.length ? parsed.staff : fallback.staff,
         expenses: Array.isArray(parsed.expenses) ? parsed.expenses : fallback.expenses,
@@ -374,9 +432,15 @@ export const storageService = {
             ...DEFAULT_SETTINGS.keyboard,
             ...(parsed.settings?.keyboard || {}),
           },
+          notifications: {
+            ...DEFAULT_SETTINGS.notifications,
+            ...(parsed.settings?.notifications || {}),
+          },
         },
         dailyCounters: parsed.dailyCounters || fallback.dailyCounters,
       };
+      this.save(nextState);
+      return nextState;
     } catch {
       const seed = createSeedState();
       this.save(seed);
@@ -384,11 +448,12 @@ export const storageService = {
     }
   },
 
-  save(state: PersistedState): void {
+  save(state: PersistedState): boolean {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      return true;
     } catch {
-      // Ignore quota errors gracefully
+      return false;
     }
   },
 
@@ -397,4 +462,94 @@ export const storageService = {
     this.save(seed);
     return seed;
   },
+
+  createBackupPayload(state: PersistedState): string {
+    const payload = {
+      app: 'easy-parking',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      data: state,
+    };
+    return JSON.stringify(payload, null, 2);
+  },
+
+  parseAndSanitizeBackup(rawJson: string): {
+    state: PersistedState;
+    exportedAt?: string;
+  } {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch {
+      throw new Error('ໄຟລ໌ບໍ່ແມ່ນຮູບແບບ JSON ທີ່ຖືກຕ້ອງ');
+    }
+
+    if (!parsed || typeof parsed !== 'object') {
+      throw new Error('ໂຄງສ້າງຂໍ້ມູນໃນໄຟລ໌ບໍ່ຖືກຕ້ອງ');
+    }
+
+    const root = parsed as Record<string, unknown>;
+    const exportedAt =
+      typeof root.exportedAt === 'string' ? root.exportedAt : undefined;
+    const candidate =
+      root.data && typeof root.data === 'object'
+        ? (root.data as Partial<PersistedState>)
+        : (root as Partial<PersistedState>);
+
+    if (!Array.isArray(candidate.tickets)) {
+      throw new Error('ບໍ່ພົບຂໍ້ມູນປີ້ລົດ (tickets) ໃນໄຟລ໌ສຳຮອງ');
+    }
+
+    const validTickets = candidate.tickets.filter(
+      (t): t is Ticket =>
+        Boolean(t) &&
+        typeof t === 'object' &&
+        typeof t.id === 'string' &&
+        typeof t.ticketNo === 'string' &&
+        typeof t.plate === 'string' &&
+        typeof t.price === 'number' &&
+        typeof t.entryTime === 'string' &&
+        (t.status === 'parked' || t.status === 'exited' || t.status === 'cancelled')
+    );
+
+    if (candidate.tickets.length > 0 && validTickets.length === 0) {
+      throw new Error('ຂໍ້ມູນປີ້ລົດໃນໄຟລ໌ບໍ່ສາມາດອ່ານໄດ້');
+    }
+
+    const sanitized: PersistedState = {
+      tickets: validTickets,
+      rates:
+        Array.isArray(candidate.rates) && candidate.rates.length > 0
+          ? candidate.rates
+          : DEFAULT_RATES,
+      staff:
+        Array.isArray(candidate.staff) && candidate.staff.length > 0
+          ? candidate.staff
+          : DEFAULT_STAFF,
+      expenses: Array.isArray(candidate.expenses) ? candidate.expenses : [],
+      settings: {
+        ...DEFAULT_SETTINGS,
+        ...(candidate.settings || {}),
+        printer: {
+          ...DEFAULT_SETTINGS.printer,
+          ...(candidate.settings?.printer || {}),
+        },
+        keyboard: {
+          ...DEFAULT_SETTINGS.keyboard,
+          ...(candidate.settings?.keyboard || {}),
+        },
+        notifications: {
+          ...DEFAULT_SETTINGS.notifications,
+          ...(candidate.settings?.notifications || {}),
+        },
+      },
+      dailyCounters:
+        candidate.dailyCounters && typeof candidate.dailyCounters === 'object'
+          ? candidate.dailyCounters
+          : {},
+    };
+
+    return { state: sanitized, exportedAt };
+  },
 };
+

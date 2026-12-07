@@ -5,6 +5,7 @@ import {
   ExpenseCategory,
   ExpenseItem,
   KeyboardSettings,
+  NotificationSettings,
   PersistedState,
   PrinterSettings,
   Ticket,
@@ -21,9 +22,15 @@ interface ParkingStore extends PersistedState {
     vehicleType: VehicleType;
     rateId: string;
   }) => Ticket;
-  exitTicket: (ticketId: string, penalty?: number) => Ticket | null;
-  exitMultipleTickets: (ticketIds: string[]) => Ticket[];
+  exitTicket: (ticketId: string, penalty?: number, note?: string) => Ticket | null;
+  exitMultipleTickets: (ticketIds: string[], penaltiesMap?: Record<string, number>) => Ticket[];
   cancelTicket: (ticketId: string, reason: string) => Ticket | null;
+  updateTicketNote: (ticketId: string, note: string) => Ticket | null;
+  updateTicketPhoto: (
+    ticketId: string,
+    side: 'front' | 'rear',
+    dataUrl: string | null
+  ) => { ticket: Ticket | null; saved: boolean };
   addExpense: (input: {
     date: string;
     category: ExpenseCategory;
@@ -35,16 +42,18 @@ interface ParkingStore extends PersistedState {
   updateSettings: (patch: Partial<AppSettings>) => void;
   updatePrinterSettings: (patch: Partial<PrinterSettings>) => void;
   updateKeyboardSettings: (patch: Partial<KeyboardSettings>) => void;
+  updateNotificationSettings: (patch: Partial<NotificationSettings>) => void;
   setTheme: (theme: ThemeMode) => void;
   setAccent: (accent: AccentColorId) => void;
   setActiveStaff: (staffId: string) => void;
   resetDemoData: () => void;
+  restoreState: (nextState: PersistedState) => void;
 }
 
 const initialState = storageService.load();
 
-function persist(state: ParkingStore) {
-  storageService.save({
+function persist(state: ParkingStore): boolean {
+  return storageService.save({
     tickets: state.tickets,
     rates: state.rates,
     staff: state.staff,
@@ -104,17 +113,19 @@ export const useParkingStore = create<ParkingStore>((set, get) => ({
     return newTicket;
   },
 
-  exitTicket: (ticketId, penalty = 0) => {
+  exitTicket: (ticketId, penalty = 0, note) => {
     let updated: Ticket | null = null;
     const nowIso = new Date().toISOString();
     set((prev) => {
       const tickets = prev.tickets.map((t) => {
         if (t.id === ticketId && t.status === 'parked') {
+          const cleanNote = note !== undefined ? note.trim() : t.note;
           updated = {
             ...t,
             status: 'exited',
             penalty: Math.max(0, penalty),
             exitTime: nowIso,
+            note: cleanNote || undefined,
           };
           return updated;
         }
@@ -127,16 +138,70 @@ export const useParkingStore = create<ParkingStore>((set, get) => ({
     return updated;
   },
 
-  exitMultipleTickets: (ticketIds) => {
+  updateTicketNote: (ticketId, note) => {
+    let updated: Ticket | null = null;
+    const trimmed = note.trim();
+    set((prev) => {
+      const tickets = prev.tickets.map((t) => {
+        if (t.id === ticketId) {
+          updated = {
+            ...t,
+            note: trimmed || undefined,
+          };
+          return updated;
+        }
+        return t;
+      });
+      const next = { ...prev, tickets };
+      persist(next);
+      return next;
+    });
+    return updated;
+  },
+
+  updateTicketPhoto: (ticketId, side, dataUrl) => {
+    let updated: Ticket | null = null;
+    let saved = true;
+    set((prev) => {
+      const tickets = prev.tickets.map((t) => {
+        if (t.id === ticketId) {
+          const nextPhotos = {
+            ...(t.photos || {}),
+            [side]: dataUrl || undefined,
+            capturedAt: new Date().toISOString(),
+          };
+          const hasAny = Boolean(nextPhotos.front || nextPhotos.rear);
+          updated = {
+            ...t,
+            photos: hasAny ? nextPhotos : undefined,
+          };
+          return updated;
+        }
+        return t;
+      });
+      const next = { ...prev, tickets };
+      saved = persist(next);
+      if (!saved) {
+        updated = null;
+        return prev;
+      }
+      return next;
+    });
+    return { ticket: updated, saved };
+  },
+
+  exitMultipleTickets: (ticketIds, penaltiesMap) => {
     const idSet = new Set(ticketIds);
     const nowIso = new Date().toISOString();
     const exited: Ticket[] = [];
     set((prev) => {
       const tickets = prev.tickets.map((t) => {
         if (idSet.has(t.id) && t.status === 'parked') {
+          const extra = penaltiesMap?.[t.id];
           const item: Ticket = {
             ...t,
             status: 'exited',
+            penalty: extra !== undefined ? Math.max(0, extra) : t.penalty,
             exitTime: nowIso,
           };
           exited.push(item);
@@ -251,6 +316,20 @@ export const useParkingStore = create<ParkingStore>((set, get) => ({
     });
   },
 
+  updateNotificationSettings: (patch) => {
+    set((prev) => {
+      const next = {
+        ...prev,
+        settings: {
+          ...prev.settings,
+          notifications: { ...prev.settings.notifications, ...patch },
+        },
+      };
+      persist(next);
+      return next;
+    });
+  },
+
   setTheme: (theme) => {
     set((prev) => {
       const next = {
@@ -289,6 +368,14 @@ export const useParkingStore = create<ParkingStore>((set, get) => ({
     set((prev) => ({
       ...prev,
       ...fresh,
+    }));
+  },
+
+  restoreState: (nextState) => {
+    storageService.save(nextState);
+    set((prev) => ({
+      ...prev,
+      ...nextState,
     }));
   },
 }));

@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Bike, Car, Printer, UserCheck, X } from 'lucide-react';
+import { Printer, UserCheck, X } from 'lucide-react';
 import { CustomKeyboard } from '../components/CustomKeyboard';
 import { SuccessDialog } from '../components/Dialogs';
 import { ThermalTicketReceipt } from '../components/ThermalReceipt';
+import { VehicleIcon } from '../components/VehicleIcon';
 import { PrinterService } from '../services/printer';
+import { SoundService } from '../services/sound';
 import { useParkingStore } from '../store/useParkingStore';
 import { Ticket, VehicleType } from '../types';
 import { formatKip } from '../utils/format';
@@ -57,12 +59,15 @@ export const EntryScreen: React.FC<EntryScreenProps> = ({
       rateId: selectedRateId,
     });
 
+    void SoundService.play(settings.notifications?.entrySound || 'none');
+
+    const autoPrint = Boolean(settings.printer.autoPrintOnEntry);
     const res = await PrinterService.printTicket(
       ticket,
       settings.shopName,
       settings.openingHours,
       settings.printer,
-      false
+      autoPrint
     );
 
     setPrintFeedback(res.message);
@@ -70,10 +75,6 @@ export const EntryScreen: React.FC<EntryScreenProps> = ({
     setPlate('');
     setIsPrinting(false);
     onToast(`ອອກປີ້ ${ticket.ticketNo} ສຳເລັດ`);
-
-    if (res.method === 'browser-print' && !PrinterService.isWebBluetoothSupported()) {
-      // Optionally offer print button right inside dialog so dialog isn't blocked
-    }
   };
 
   return (
@@ -95,7 +96,7 @@ export const EntryScreen: React.FC<EntryScreenProps> = ({
                 : undefined
             }
           >
-            <Bike className="w-5 h-5" />
+            <VehicleIcon type="motorbike" size="md" />
             <span>ລົດຈັກ</span>
           </button>
 
@@ -113,7 +114,7 @@ export const EntryScreen: React.FC<EntryScreenProps> = ({
                 : undefined
             }
           >
-            <Car className="w-5 h-5" />
+            <VehicleIcon type="car" size="md" />
             <span>ລົດໃຫຍ່</span>
           </button>
         </div>
